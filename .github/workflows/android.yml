@@ -1,128 +1,113 @@
 name: Android Build
 
-# Controls when the action will run. Triggers the workflow on creation of 
-# tags.  Creating new 'versions' via github is the most straightforward 
-# way of doing this.
+# Android (Quest) build for sideload testing.
+#
+# Rewritten 2026-12-15 as a pre-existing-CI repair. The previous version of this
+# workflow could never produce anything:
+#   * runs-on: ubuntu-20.04 -- that runner image is RETIRED, so the job queued
+#     forever instead of failing (the only run this repo has ever had,
+#     49662581970, had to be cancelled by hand).
+#   * the actions/upload-artifact step was commented out, so even a successful
+#     build handed over nothing.
+#   * it used actions/checkout@v2 / game-ci/unity-builder@v2 and ended with
+#     canastro/copy-file-action + actions-js/push, i.e. it force-committed the
+#     built APK back onto the branch it ran from. CI that pushes to its own
+#     branch is removed here; the APK is published as a workflow artifact
+#     instead, matching pennycookvr and weather-station.
+#
+# Download: Actions -> this run -> Artifacts -> Waddle-android-<sha>
 on:
-  #create:
-  #  tags:
-  #    - '*'
-   push
-  #   branches: [ develop ] 
+  push:
+  workflow_dispatch:
 
-env:
-  UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-  UNITY_VERSION: 2021.3.17f1
-  
 jobs:
   build:
-    name: Build Unity Project
-    runs-on: ubuntu-20.04
+    name: Build Android APK
+    runs-on: ubuntu-22.04
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: true
 
-    # Setup Steps
-
     steps:
-
-    #- name: Install OpenConnect
-    #  run: sudo add-apt-repository ppa:phusen/openconnect && sudo apt-get update && sudo apt-get install openconnect
-      
-    #- name: Connect to VPN
-    #  run: echo ${{ secrets.VPN_PASSWORD }} | sudo openconnect --protocol=gp -u ${{ secrets.VPN_USERNAME }} --passwd-on-stdin soe.vpn.wisc.edu &
-      
-    - name: Checkout repository
-      uses: actions/checkout@v2
-      with:
-        lfs: true
-      
-    - name: Checkout submodules
-      uses: srt32/git-actions@v0.0.3
-      with:
-        args:  |
-          git config --global --add safe.directory "/github/workspace"
-          git submodule update --init --recursive
-
-    # Extracts branch name into BRANCH environment variable
-    - name: Extract branch name
-      shell: bash
-      run: echo "BRANCH=$(echo ${GITHUB_REF#refs/heads/} | sed 's/\//_/g')" >> $GITHUB_ENV
-
-    # Extracts version tag into VERSION environment variable
-    - name: Extract version name
-      shell: bash
-      run: echo "VERSION=$(echo ${GITHUB_REF#refs/tags/} | sed 's/\//_/g')" >> $GITHUB_ENV
-        
-    # Unity Build Steps
-    - name: Free Disk Space for Android
-      run: |
-          sudo swapoff -a
+      - name: Free disk space
+        # A Unity Android build plus the editor image overruns the default
+        # runner disk, and this repo is large (LFS assets + a submodule).
+        run: |
+          sudo swapoff -a || true
           sudo rm -f /swapfile
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/share/boost
-          sudo rm -rf $AGENT_TOOLSDIRECTORY
-          sudo apt clean
-          df -h
-          
-    - name: Cache Library folder
-      uses: actions/cache@v2
-      with:
-        path: Library
-        key: Library
-    
-    #- name: Run tests
-    #  uses: webbertakken/unity-test-runner@v1.3
-    #  with:
-    #    unityVersion: ${{ env.UNITY_VERSION }}
-    
-    - name: Build project
-      uses: game-ci/unity-builder@v2
-      with:
-        unityVersion: ${{ env.UNITY_VERSION }}
-        targetPlatform: Android
-        #buildName: PenguinsVR
-        #customParameters: '-myParameter myValue -myBoolean -ThirdParameter andItsValue'
-    
-    
-    # Deploy Steps
-    # 
-    #android_${{ env.VERSION }}
-    #- name: Upload build as artifact
-    #  uses: actions/upload-artifact@v2
-    #  with:
-    #    name: AndroidBuild
-    #    path: build/Android/Android.apk
-        
-    #- name: Make directory
-    #  shell: bash
-    #  run: mkdir -p /github/workspace/Assets/release
-    
-    - name: Copy file
-      uses: canastro/copy-file-action@master
-      with:
-        source: build/Android/Android.apk
-        target: /github/workspace/Release/PenguinsVR.apk
-        
-    #- name: Github Pull
-    #  uses: actions/checkout@master
-    #  with:
-    #    fetch-depth: 0 # otherwise, you will failed to push refs to dest repo
-        #persist-credentials: false # otherwise, the token used is the GITHUB_TOKEN, instead of your personal token
-        
-    - name: GitHub Commit & Push
-      uses: actions-js/push@v1.2
-      with:
-        github_token: ${{ secrets.GITHUB_TOKEN }}
-        force: true
-        branch: ${{ env.BRANCH }}
-    
-    # - name: Upload to web server via rsync
-      # uses: burnett01/rsync-deployments@4.1
-      # with:
-        # switches: -avzr --delete
-        # path: build/Android/Android/*
-        # remote_path: ${{ secrets.DEPLOY_DIR }}/${{ env.BRANCH }}
-        # remote_host: ${{ secrets.DEPLOY_HOST }}
-        # remote_user: ${{ secrets.DEPLOY_USER }}
-        # remote_key: ${{ secrets.DEPLOY_KEY }}
+          sudo rm -rf /usr/share/dotnet /usr/local/share/boost /usr/local/lib/android/sdk/ndk "$AGENT_TOOLSDIRECTORY"
+          sudo apt-get clean
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          submodules: recursive
+
+      - name: Read editor version from ProjectVersion.txt
+        run: |
+          V=$(grep '^m_EditorVersion:' ProjectSettings/ProjectVersion.txt | awk '{print $2}')
+          echo "Unity $V"
+          echo "UNITY_VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Use Unity's debug keystore for this CI build
+        # The project is configured with androidUseCustomKeystore: 1 pointing at
+        # an in-project release keystore ({inproject}: android_keystore/
+        # PenguinsVR.keystore), whose passwords are NOT available as repo
+        # secrets. Without them Unity aborts with:
+        #   UnityException: Can not sign the application
+        #   Unable to sign the application; please provide passwords!
+        # This build exists only to hand out a sideloadable test APK, so the
+        # custom keystore is switched off FOR THE CI WORKSPACE ONLY (never
+        # committed) and Unity falls back to its debug keystore. A release build
+        # must restore this and supply the real passwords.
+        run: |
+          python3 - <<'PY'
+          import re, pathlib
+          p = pathlib.Path("ProjectSettings/ProjectSettings.asset")
+          s = p.read_text()
+          s2 = re.sub(r"^(\s*)androidUseCustomKeystore:\s*1\s*$",
+                      r"\1androidUseCustomKeystore: 0", s, flags=re.M)
+          assert s2 != s, "androidUseCustomKeystore: 1 not found"
+          p.write_text(s2)
+          print("androidUseCustomKeystore -> 0 (debug signing, CI workspace only)")
+          PY
+
+      - name: Cache Library folder
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-Android-${{ hashFiles('Packages/packages-lock.json') }}
+          restore-keys: Library-Android-
+
+      - name: Build project
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          unityVersion: ${{ env.UNITY_VERSION }}
+          targetPlatform: Android
+          # Semantic versioning is disabled because the debug-keystore step
+          # above edits ProjectSettings.asset in the workspace, which makes the
+          # branch dirty and unity-builder then refuses: "Branch is dirty.
+          # Refusing to base semantic version on uncommitted changes". This
+          # build is a test artifact, not a release.
+          versioning: None
+
+      - name: Show build output
+        if: always()
+        run: ls -lR build || true
+
+      - name: Upload APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          # The old workflow derived a name from ${GITHUB_REF#refs/tags/},
+          # which on a BRANCH push strips nothing and leaves "refs/heads/<b>";
+          # a '/' in an artifact name fails the upload. Use the commit SHA.
+          name: Waddle-android-${{ github.sha }}
+          path: build/Android
+          if-no-files-found: error
+          retention-days: 14
