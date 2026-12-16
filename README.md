@@ -45,3 +45,116 @@ Firebase automatically logs the following meaningful events, documented [here](h
 
 ### Events
 Full [event schema](https://github.com/opengamedata/opengamedata-core/blob/master/games/PENGUINS/schemas/PENGUINS.json.template)
+
+
+## OGD 1.0 Telemetry Schema
+
+This game logs through `com.fieldday.opengamedata-unity` **3.0.0-rc1** using OpenGameData
+**event schema v1.0**. The endpoint and schema version are inherited from the logging module and
+are not set by the game.
+
+### Elements sent on every event
+
+| element | source | notes |
+|---|---|---|
+| `game_id` | module | `PENGUINS` |
+| `session_id`, `player_id`, `instance_id` | module | upload header |
+| `timestamp` | module | local time with UTC offset |
+| `game_time` | module | seconds since session start |
+| `session_sequence_index` | module | monotonic per session |
+| `source_version`, `game_version` | module | application version |
+| `schema_version` | module | 1.0 |
+| `log_version` | game | `11` |
+| `condition` | module | build branch |
+| `platform` | module | OS, device model, Unity version |
+| `event_name` | game | the game-specific name, unchanged |
+| **`event_id`** | game | **standard catalog code (see below)** |
+| `event_data` | game | per-event payload, unchanged |
+| **`game_state`** | game | see below |
+| **`game_segment`** | game | see below |
+| **`player_history`** | game | upload header, once per request |
+
+### `event_id`
+
+Every logging call site now passes a reserved code from the OpenGameData event catalog
+(`opengamedata/ogd-standards` -> `events/0004_catalog.md`), referenced through the generated
+`OGD.OGDEvents` constants rather than as a bare integer. Events previously logged by name only were
+sent with the standard's `9999` ("logged without an event id"); `event_name` is unchanged, so no
+existing query breaks.
+
+#### Event code mapping (Waddle)
+
+| event_name | event_id | catalog type |
+|---|---|---|
+| `session_start` | 1100 | SessionStarted |
+| `device_identifier` | 1104 | SessionReset |
+| `end` | 1103 | SessionEnded |
+| `survey_code` | 1401 | Login |
+| `headset_on` / `headset_off` | 1002 / 1003 | App Foregrounded / Backgrounded |
+| `language_selected` | 1301 | ChangeSetting |
+| `open_menu` / `close_menu` / `select_menu_item` | 1200 / 1201 / 1204 | Main menu nav |
+| `scene_change` | 1503 | CompleteApplicationTransition |
+| `game_start` | 3000 | StartGlobalSegment |
+| `begin_mode` | 3100 | StartSegmentLevel |
+| `enter_region` / `exit_region` | 3300 / 3301 | Enter / ExitRegion |
+| `activity_begin` / `activity_end` | 3200 / 3201 | Start / EndSegmentQuestObjective |
+| `nest_complete` | 3201 | EndSegmentQuestObjective |
+| `script_audio_started` / `script_audio_complete` | 2110 / 2111 | Start / CompleteDialog |
+| `player_waddle` | 4400 | StartMovement |
+| `stand_on_rock` / `stand_on_nest` | 4405 | SnapToLocation |
+| `pickup_rock` / `place_rock` | 4100 / 4101 | PickUpObject / PlaceObjectValid |
+| `peck_rock` / `peck_nest` / `peck_penguin` | 4205 | UseObject |
+| `peck_skua` / `flipper_bash_skua` | 4301 | InitiateAttack |
+| `flipper_bash_rock` / `_penguin` / `_nest` | 4205 | UseObject |
+| `push_snowball` | 4107 | ModifyObject |
+| `eat_fish` / `egg_recovered` | 4503 | Collect |
+| `egg_lost` | 4505 | LoseResource |
+| `object_selected` | 4200 | SelectObject |
+| `object_assigned` | 4600 | Assign |
+| `bubble_pop` | 4202 | ActivateObject |
+| `gaze_object_begin` / `gaze_object_end` | 4204 | InspectObject |
+| `skua_spawn` / `egg_hatched` / `new_object_displayed` | 7110 | CreateEntity |
+| `skua_move` | 7200 | StartEntityMovement |
+| `penguin_pin_fell` | 7112 | TransformEntity |
+| `menu_appeared` / `bubble_appeared` | 7500 | DisplayInterfaceElement |
+| `bubble_expired` | 7501 | HideInterfaceElement |
+| `mating_dance_indicator_updated`, `egg_hatch_indicator_updated` | 7502 | UpdateInterfaceElement |
+| `ring_chime` | 7600 | StartSystemSignal |
+| `global_timer_begin` / `_pause` / `_unpause` / `_expired` | 7301 / 7302 / 7303 / 7306 | Simulation execution |
+
+### `game_state` (per event, unchanged from the 1.0 migration)
+
+```json
+{
+  "seconds_from_launch": 183.442,
+  "has_rock": true,
+  "pos": "[1.200,0.000,3.400]",
+  "rot": "[0.000,0.707,0.000,0.707]"
+}
+```
+
+### `game_segment` (per event, NEW)
+
+```json
+{ "mode": "NEST_BUILDING" }
+```
+
+One field only. `game_segment` rides every event, and the measured budget for this game affords
+exactly one. `region` and `activity` were measured and dropped; they stay recoverable from the
+`enter_region`/`exit_region` and `activity_begin`/`activity_end` events, which still carry their
+names in `event_data`.
+
+### `player_history` (upload header, once per request, NEW)
+
+```json
+{ "sessions": 3, "nests_done": 2, "rocks_total": 147 }
+```
+
+Under schema v1.0 this module sends `player_history` as a POST form field in the upload header
+(`OGDLog.BuildUploadHeader`), **not** on each event, so these counters are cheap.
+
+### Measured data cost
+
+Serializer-accurate computation (not a runtime capture) over a 499-event representative session:
+baseline 277,146 B -> enriched 318,773 B = **+15.02%**, inside the 20% budget.
+`event_id` contributes **+0.00%** because the baseline already sent `"event_id":9999`.
