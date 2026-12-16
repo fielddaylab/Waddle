@@ -75,6 +75,16 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 
     [NonSerialized] int _numPebblesCollected = 0;
 
+    // OGD 1.0 enrichment state
+    [NonSerialized] int m_SessionCount = 0;           // player_history
+    [NonSerialized] int m_NestsCompleted = 0;         // player_history
+    [NonSerialized] int m_RocksPlacedTotal = 0;       // player_history
+
+    // OGD 1.0 game_segment state. All three are read by SetGameSegment().
+    [NonSerialized] string m_SegmentMode = null;      // game_segment.mode
+    [NonSerialized] string m_SegmentRegion = null;    // game_segment.region
+    [NonSerialized] string m_SegmentActivity = null;  // game_segment.activity
+
     [NonSerialized] int _viewportDataCount = 0;
     const int MAX_VIEWPORT_DATA = 36;
     LogGazeData[] _viewportData = new LogGazeData[MAX_VIEWPORT_DATA];
@@ -167,6 +177,73 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		LogGazeGameState();
 		_ogdLog.SubmitGameState();
 	}
+
+	// OGD 1.0 game_segment: where the player is in the experience -- the mode,
+	// the spatial region, and the activity under way.
+	//
+	// HISTORY. region and activity were dropped in the enrichment round to get
+	// under the 20% data-growth gate: {mode, region, activity} measured +27.56%
+	// and {mode, region} +20.36%, against a +15.02% plan that kept mode alone.
+	// On 2026-12-16 David relaxed that gate -- "add whatever fields are needed
+	// to get a good log" -- so both are restored and the cost is reported
+	// rather than enforced.
+	//
+	// These are genuinely NEW per-event information, not a duplicate: Waddle's
+	// game_state carries only seconds_from_launch, has_rock, pos and rot
+	// (SetGameState above; the one region line in LogCurrentRegion is commented
+	// out), so without this the region and activity were knowable only by
+	// replaying enter_region/exit_region and activity_begin/activity_end in
+	// order and carrying the state forward by hand.
+	//
+	// Null fields are omitted rather than sent as "null", so an event outside
+	// any region or activity pays nothing for them.
+	void SetGameSegment()
+	{
+		if(m_SegmentMode == null && m_SegmentRegion == null && m_SegmentActivity == null)
+		{
+			return;
+		}
+
+		_ogdLog.BeginGameSegment();
+		if(m_SegmentMode != null)
+		{
+			_ogdLog.GameSegmentParam("mode", m_SegmentMode);
+		}
+		if(m_SegmentRegion != null)
+		{
+			_ogdLog.GameSegmentParam("region", m_SegmentRegion);
+		}
+		if(m_SegmentActivity != null)
+		{
+			_ogdLog.GameSegmentParam("activity", m_SegmentActivity);
+		}
+		_ogdLog.SubmitGameSegment();
+	}
+
+	// Kept for the existing call sites, which know the mode and nothing else.
+	void SetGameSegment(string mode)
+	{
+		if(mode == null)
+		{
+			return;
+		}
+
+		m_SegmentMode = mode;
+		SetGameSegment();
+	}
+
+	// OGD 1.0 player_history: cumulative counters the player cannot read off the
+	// screen. Under schema v1.0 this module sends player_history in the upload
+	// header once per request (OGDLog.BuildUploadHeader), not per event, so it is
+	// cheap -- measured at +4.01% for this game.
+	void SetPlayerHistory()
+	{
+		_ogdLog.BeginUserData();
+		_ogdLog.UserDataParam("sessions", m_SessionCount);
+		_ogdLog.UserDataParam("nests_done", m_NestsCompleted);
+		_ogdLog.UserDataParam("rocks_total", m_RocksPlacedTotal);
+		_ogdLog.SubmitUserData();
+	}
 	
 	
 	public void LogSurveyCode(int code)
@@ -175,7 +252,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-			_ogdLog.BeginEvent("survey_code");
+			_ogdLog.BeginEvent(OGD.OGDEvents.Meta.ProfileIdentity.Login, "survey_code");
 			_ogdLog.EventParam("survey_code_number", code);
             _ogdLog.SubmitEvent();
 		}
@@ -201,7 +278,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			
 			_ogdLog.SubmitGameState();
 			
-            _ogdLog.BeginEvent("session_start");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Meta.SessionLifecycle.SessionStarted, "session_start");
             _ogdLog.SubmitEvent();
         }
 		/*if (FirebaseEnabled)
@@ -226,8 +303,10 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
         if(_loggingEnabled)
 		{
             _numPebblesCollected = 0;
+            m_SessionCount++;
             
 			SetGameState();
+			SetPlayerHistory();
             _ogdLog.ResetSessionId();
 			
 			long sessionID = _ogdLog.GetSessionId();
@@ -236,11 +315,11 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			
 			//RNG.Instance.
 			
-            _ogdLog.BeginEvent("device_identifier");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Meta.SessionLifecycle.SessionReset, "device_identifier");
             _ogdLog.EventParam("hardware_uuid", m_HardwareId);
             _ogdLog.SubmitEvent();
 			
-            _ogdLog.BeginEvent("session_start");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Meta.SessionLifecycle.SessionStarted, "session_start");
 			_ogdLog.EventParam("random_seed", (int)sessionID);
             _ogdLog.SubmitEvent();
         }
@@ -257,7 +336,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("end");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Meta.SessionLifecycle.SessionEnded, "end");
             _ogdLog.SubmitEvent();
 
         }
@@ -275,7 +354,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
             //seconds_at_start = UnityEngine.Time.time;
             SetGameState();
 			
-			_ogdLog.BeginEvent("headset_on");
+			_ogdLog.BeginEvent(OGD.OGDEvents.Meta.ApplicationLifecycle.ApplicationForegrounded, "headset_on");
 			_ogdLog.SubmitEvent();
 
 		}
@@ -292,7 +371,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-			_ogdLog.BeginEvent("headset_off");
+			_ogdLog.BeginEvent(OGD.OGDEvents.Meta.ApplicationLifecycle.ApplicationBackgrounded, "headset_off");
 			_ogdLog.SubmitEvent();
 
 		}
@@ -310,7 +389,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
             SetGameState();
 			
-			_ogdLog.BeginEvent("language_selected");
+			_ogdLog.BeginEvent(OGD.OGDEvents.Meta.SettingsConfiguration.ChangeSetting, "language_selected");
 			_ogdLog.EventParam("language", language);
 			_ogdLog.SubmitEvent();
 		}
@@ -326,7 +405,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
             SetGameState();
 			
-			_ogdLog.BeginEvent("object_assigned");
+			_ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.Simulation.Assign, "object_assigned");
 			_ogdLog.EventParam("object", obj);
 			_ogdLog.SubmitEvent();
 
@@ -341,10 +420,11 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 	{
 		if(_loggingEnabled)
 		{
-            SetGameState();
+			SetGameSegment(mode);
+			SetGameState();
 			
-			_ogdLog.BeginEvent("game_start");
-            _ogdLog.EventParam("mode", mode);
+			_ogdLog.BeginEvent(OGD.OGDEvents.Segmentation.GlobalGameplaySegments.StartGlobalSegment, "game_start");
+			_ogdLog.EventParam("mode", mode);
 			_ogdLog.SubmitEvent();
 		}
 	}
@@ -356,7 +436,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-			_ogdLog.BeginEvent("open_menu");
+			_ogdLog.BeginEvent(OGD.OGDEvents.Meta.MenuApplicationNavigation.OpenMainMenu, "open_menu");
 			_ogdLog.SubmitEvent();
 		}
 	}
@@ -367,7 +447,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("close_menu");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Meta.MenuApplicationNavigation.CloseMainMenu, "close_menu");
             _ogdLog.SubmitEvent();
         }
 	}
@@ -378,7 +458,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("select_menu_item");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Meta.MenuApplicationNavigation.SelectMenuOption, "select_menu_item");
             _ogdLog.EventParam("item", item);
             _ogdLog.SubmitEvent();
         }
@@ -390,7 +470,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("object_selected");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PointAndClick.SelectObject, "object_selected");
             _ogdLog.EventParam("gaze_point_name", obj);
             _ogdLog.SubmitEvent();
         }
@@ -406,7 +486,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("scene_change");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Meta.LoadingApplicationTransitions.CompleteApplicationTransition, "scene_change");
             _ogdLog.EventParam("scene_name", scene);
             _ogdLog.SubmitEvent();
         }
@@ -424,7 +504,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("script_audio_started");
+            _ogdLog.BeginEvent(OGD.OGDEvents.NarrativeCommunication.Dialog.StartDialog, "script_audio_started");
             _ogdLog.EventParam("clip_identifier", clip);
             _ogdLog.SubmitEvent();
         }
@@ -436,7 +516,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("script_audio_complete");
+            _ogdLog.BeginEvent(OGD.OGDEvents.NarrativeCommunication.Dialog.CompleteDialog, "script_audio_complete");
             _ogdLog.EventParam("clip_identifier", clip);
             _ogdLog.SubmitEvent();
         }
@@ -448,7 +528,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("script_audio_started");
+            _ogdLog.BeginEvent(OGD.OGDEvents.NarrativeCommunication.Dialog.StartDialog, "script_audio_started");
             _ogdLog.EventParam("caption", caption);
             _ogdLog.SubmitEvent();
         }
@@ -460,7 +540,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("new_object_displayed");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.EntityResourceChanges.CreateEntity, "new_object_displayed");
             _ogdLog.EventParam("has_the_indicator", hasIndicator);
             _ogdLog.EventParam("object", obj);
 
@@ -479,7 +559,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("eat_fish");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.ResourceManagement.Collect, "eat_fish");
             _ogdLog.SubmitEvent();
         }
     }
@@ -493,7 +573,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			StringBuilder s = new StringBuilder(128);
 			s.Clear().Append("[").AppendNoAlloc(pos.x, 3).Append(',').AppendNoAlloc(pos.y, 3).Append(',').AppendNoAlloc(pos.z, 3).Append(',').Append("]");
 			
-            _ogdLog.BeginEvent("peck_rock");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PointAndClick.UseObject, "peck_rock");
             _ogdLog.EventParam("rock_id", name);
 			_ogdLog.EventParam("rock_pos", s.ToString());
             _ogdLog.SubmitEvent();
@@ -509,7 +589,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			StringBuilder s = new StringBuilder(128);
 			s.Clear().Append("[").AppendNoAlloc(pos.x, 3).Append(',').AppendNoAlloc(pos.y, 3).Append(',').AppendNoAlloc(pos.z, 3).Append(',').Append("]");
 			
-            _ogdLog.BeginEvent("peck_nest");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PointAndClick.UseObject, "peck_nest");
             _ogdLog.EventParam("nest_id", name);
 			_ogdLog.EventParam("nest_pos", s.ToString());
             _ogdLog.SubmitEvent();
@@ -525,7 +605,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			StringBuilder s = new StringBuilder(128);
 			s.Clear().Append("[").AppendNoAlloc(pos.x, 3).Append(',').AppendNoAlloc(pos.y, 3).Append(',').AppendNoAlloc(pos.z, 3).Append(',').Append("]");
 			
-            _ogdLog.BeginEvent("peck_penguin");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PointAndClick.UseObject, "peck_penguin");
             _ogdLog.EventParam("penguin_id", name);
 			_ogdLog.EventParam("penguin_pos", s.ToString());
             _ogdLog.SubmitEvent();
@@ -541,7 +621,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			StringBuilder s = new StringBuilder(128);
 			s.Clear().Append("[").AppendNoAlloc(pos.x, 3).Append(',').AppendNoAlloc(pos.y, 3).Append(',').AppendNoAlloc(pos.z, 3).Append(',').Append("]");
 			
-            _ogdLog.BeginEvent("peck_skua");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.Combat.InitiateAttack, "peck_skua");
             _ogdLog.EventParam("skua_id", name);
 			_ogdLog.EventParam("skua_pos", s.ToString());
             _ogdLog.SubmitEvent();
@@ -559,7 +639,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			StringBuilder s = new StringBuilder(128);
 			s.Clear().Append("[").AppendNoAlloc(pos.x, 3).Append(',').AppendNoAlloc(pos.y, 3).Append(',').AppendNoAlloc(pos.z, 3).Append(',').Append("]");
 			
-            _ogdLog.BeginEvent("stand_on_rock");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.Navigation.SnapToLocation, "stand_on_rock");
             _ogdLog.EventParam("rock_id", name);
 			_ogdLog.EventParam("rock_pos", s.ToString());
             _ogdLog.SubmitEvent();
@@ -577,7 +657,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			StringBuilder s = new StringBuilder(128);
 			s.Clear().Append("[").AppendNoAlloc(pos.x, 3).Append(',').AppendNoAlloc(pos.y, 3).Append(',').AppendNoAlloc(pos.z, 3).Append(',').Append("]");
 			
-            _ogdLog.BeginEvent("stand_on_nest");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.Navigation.SnapToLocation, "stand_on_nest");
             _ogdLog.EventParam("nest_id", name);
 			_ogdLog.EventParam("nest_pos", s.ToString());
             _ogdLog.SubmitEvent();
@@ -592,7 +672,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			
 			SetGameState();
 			
-            _ogdLog.BeginEvent("pickup_rock");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PuzzleConstructedResponse.PickUpObject, "pickup_rock");
             _ogdLog.EventParam("total_picked_up", _numPebblesCollected);
             _ogdLog.SubmitEvent();
         }
@@ -605,7 +685,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("push_snowball");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PuzzleConstructedResponse.ModifyObject, "push_snowball");
             _ogdLog.SubmitEvent();
         }
     }
@@ -614,9 +694,11 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
     {
         if(_loggingEnabled)
 		{
+			m_NestsCompleted++;
+			SetPlayerHistory();
 			SetGameState();
 			
-            _ogdLog.BeginEvent("nest_complete");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Segmentation.NonExclusiveSegments.EndSegmentQuestObjective, "nest_complete");
             _ogdLog.SubmitEvent();
         }
     }
@@ -625,9 +707,11 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 	{
 		if(_loggingEnabled)
 		{
+			m_RocksPlacedTotal++;
+			SetPlayerHistory();
 			SetGameState();
 			
-			_ogdLog.BeginEvent("place_rock");
+			_ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PuzzleConstructedResponse.PlaceObjectValid, "place_rock");
 			_ogdLog.EventParam("rock_count", numRocks+1);
 			_ogdLog.EventParam("percent_complete", (float)(numRocks+1f)/4f);
 			_ogdLog.SubmitEvent();
@@ -640,7 +724,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("menu_appeared");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.InGameInterfaceState.DisplayInterfaceElement, "menu_appeared");
             _ogdLog.SubmitEvent();
         }
     }
@@ -651,7 +735,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("ring_chime");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.SystemSignaling.StartSystemSignal, "ring_chime");
             _ogdLog.EventParam("note_played", whichChime);
             _ogdLog.SubmitEvent();
         }
@@ -663,7 +747,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("bubble_pop");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PointAndClick.ActivateObject, "bubble_pop");
             _ogdLog.EventParam("object_id", bubbleID);
 			_ogdLog.EventParam("timing_error", timing);
             _ogdLog.SubmitEvent();
@@ -676,7 +760,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("bubble_appeared");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.InGameInterfaceState.DisplayInterfaceElement, "bubble_appeared");
             _ogdLog.EventParam("object_id", bubbleID);
             _ogdLog.EventParam("posX", pos.x);
             _ogdLog.EventParam("posY", pos.y);
@@ -691,7 +775,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("bubble_expired");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.InGameInterfaceState.HideInterfaceElement, "bubble_expired");
             _ogdLog.EventParam("object_id", bubbleID);
             _ogdLog.SubmitEvent();
         }
@@ -703,7 +787,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("penguin_pin_fell");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.EntityResourceChanges.TransformEntity, "penguin_pin_fell");
             _ogdLog.SubmitEvent();
         }
     }
@@ -721,7 +805,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			pPos.Clear().Append("[").AppendNoAlloc(penguinPos.x, 3).Append(',').AppendNoAlloc(penguinPos.y, 3).Append(',').AppendNoAlloc(penguinPos.z, 3).Append("]");
             
 			
-			_ogdLog.BeginEvent("flipper_bash_skua");
+			_ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.Combat.InitiateAttack, "flipper_bash_skua");
             _ogdLog.EventParam("skua_id", skuaID);
 			_ogdLog.EventParam("skua_pos", sPos.ToString());
 			_ogdLog.EventParam("penguin_pos", pPos.ToString());
@@ -745,7 +829,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			//pPos.Clear().Append("[").AppendNoAlloc(penguinPos.x, 3).Append(',').AppendNoAlloc(penguinPos.y, 3).Append(',').AppendNoAlloc(penguinPos.z, 3).Append("]");
             
 			
-			_ogdLog.BeginEvent("flipper_bash_rock");
+			_ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PointAndClick.UseObject, "flipper_bash_rock");
             _ogdLog.EventParam("rock_id", rockID);
 			_ogdLog.EventParam("rock_pos", sPos.ToString());
 			//_ogdLog.EventParam("penguin_pos", pPos.ToString());
@@ -768,7 +852,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			//pPos.Clear().Append("[").AppendNoAlloc(penguinPos.x, 3).Append(',').AppendNoAlloc(penguinPos.y, 3).Append(',').AppendNoAlloc(penguinPos.z, 3).Append("]");
             
 			
-			_ogdLog.BeginEvent("flipper_bash_penguin");
+			_ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PointAndClick.UseObject, "flipper_bash_penguin");
             _ogdLog.EventParam("penguin_id", penguinID);
 			_ogdLog.EventParam("penguin_pos", sPos.ToString());
 			//_ogdLog.EventParam("penguin_pos", pPos.ToString());
@@ -791,7 +875,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			//pPos.Clear().Append("[").AppendNoAlloc(penguinPos.x, 3).Append(',').AppendNoAlloc(penguinPos.y, 3).Append(',').AppendNoAlloc(penguinPos.z, 3).Append("]");
             
 			
-			_ogdLog.BeginEvent("flipper_bash_nest");
+			_ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PointAndClick.UseObject, "flipper_bash_nest");
             _ogdLog.EventParam("nest_id", nestID);
 			_ogdLog.EventParam("nest_pos", sPos.ToString());
 			//_ogdLog.EventParam("penguin_pos", pPos.ToString());
@@ -807,7 +891,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("skua_spawn");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.EntityResourceChanges.CreateEntity, "skua_spawn");
             _ogdLog.EventParam("object_id", skuaID);
             _ogdLog.EventParam("posX", pos.x);
             _ogdLog.EventParam("posY", pos.y);
@@ -822,7 +906,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("skua_move");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.MovementSpatialChange.StartEntityMovement, "skua_move");
             _ogdLog.EventParam("object_id", skuaID);
             _ogdLog.EventParam("from_posX", pos.x);
             _ogdLog.EventParam("from_posY", pos.y);
@@ -840,7 +924,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("mating_dance_indicator_updated");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.InGameInterfaceState.UpdateInterfaceElement, "mating_dance_indicator_updated");
             _ogdLog.EventParam("percent_full", percent);
             _ogdLog.SubmitEvent();
         }
@@ -852,7 +936,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("egg_hatch_indicator_updated");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.InGameInterfaceState.UpdateInterfaceElement, "egg_hatch_indicator_updated");
             _ogdLog.EventParam("time_remaining", timeRemaining);
             _ogdLog.SubmitEvent();
         }
@@ -864,7 +948,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("egg_hatched");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.EntityResourceChanges.CreateEntity, "egg_hatched");
             _ogdLog.SubmitEvent();
         }
     }
@@ -875,7 +959,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("egg_recovered");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.ResourceManagement.Collect, "egg_recovered");
             _ogdLog.SubmitEvent();
         }
     }
@@ -887,7 +971,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("egg_lost");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.ResourceManagement.LoseResource, "egg_lost");
             _ogdLog.EventParam("object_id", whichSkua);
             _ogdLog.SubmitEvent();
         }
@@ -897,10 +981,11 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
     {
         if(_loggingEnabled)
 		{
+			// 0 = Show Mode, 1 = Home mode, 2 = research mode
+			SetGameSegment(mode == 0 ? "SHOW" : (mode == 1 ? "HOME" : "RESEARCH"));
 			SetGameState();
 			
-            //0 = Show Mode, 1 = Home mode, 2 = research mode
-            _ogdLog.BeginEvent("begin_mode");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Segmentation.ExclusiveTopologicalSegments.StartSegmentLevel, "begin_mode");
             _ogdLog.EventParam("mode", mode);
             _ogdLog.SubmitEvent();
         }
@@ -910,10 +995,13 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
     {
         if(_loggingEnabled)
 		{
+			// game_segment tracks the region the player is now in.
+			m_SegmentRegion = region_name;
+			SetGameSegment();
 			SetGameState();
 			
             //0 = Show Mode, 1 = Home mode
-            _ogdLog.BeginEvent("enter_region");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Segmentation.SpatialRegions.EnterRegion, "enter_region");
             _ogdLog.EventParam("region_name", region_name);
             _ogdLog.SubmitEvent();
         }
@@ -926,9 +1014,17 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			SetGameState();
 			
             //0 = Show Mode, 1 = Home mode
-            _ogdLog.BeginEvent("exit_region");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Segmentation.SpatialRegions.ExitRegion, "exit_region");
             _ogdLog.EventParam("region_name", region_name);
             _ogdLog.SubmitEvent();
+
+			// The exit event itself still belongs to the region being left, so
+			// clear game_segment.region only AFTER it is submitted.
+			if(m_SegmentRegion == region_name)
+			{
+				m_SegmentRegion = null;
+				SetGameSegment();
+			}
         }
     }
 
@@ -936,9 +1032,12 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
     {
         if(_loggingEnabled)
 		{
+			// game_segment tracks the activity now under way.
+			m_SegmentActivity = activity;
+			SetGameSegment();
 			SetGameState();
 			
-            _ogdLog.BeginEvent("activity_begin");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Segmentation.NonExclusiveSegments.StartSegmentQuestObjective, "activity_begin");
             _ogdLog.EventParam("activity_name", activity);
             _ogdLog.SubmitEvent();
         }
@@ -950,9 +1049,16 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("activity_end");
+            _ogdLog.BeginEvent(OGD.OGDEvents.Segmentation.NonExclusiveSegments.EndSegmentQuestObjective, "activity_end");
             _ogdLog.EventParam("activity_name", activity);
             _ogdLog.SubmitEvent();
+
+			// As with exit_region: the end event still belongs to the activity.
+			if(m_SegmentActivity == activity)
+			{
+				m_SegmentActivity = null;
+				SetGameSegment();
+			}
         }
     }
 
@@ -962,7 +1068,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("global_timer_begin");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.SimulationExecution.StartSimulation, "global_timer_begin");
             _ogdLog.EventParam("time_remaining", timeLength);
             _ogdLog.SubmitEvent();
         }
@@ -974,7 +1080,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("global_timer_pause");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.SimulationExecution.PauseSimulation, "global_timer_pause");
             _ogdLog.EventParam("time_remaining", timeLength);
             _ogdLog.SubmitEvent();
         }
@@ -986,7 +1092,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("global_timer_unpause");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.SimulationExecution.ResumeSimulation, "global_timer_unpause");
             _ogdLog.EventParam("time_remaining", timeLength);
             _ogdLog.SubmitEvent();
         }
@@ -998,7 +1104,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		{
 			SetGameState();
 			
-            _ogdLog.BeginEvent("global_timer_expired");
+            _ogdLog.BeginEvent(OGD.OGDEvents.SystemAction.SimulationExecution.TerminateSimulation, "global_timer_expired");
             _ogdLog.SubmitEvent();
         }
     }
@@ -1012,7 +1118,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			m_WaddlePosBuilder.Clear().Append("[").AppendNoAlloc(pos.x, 3).Append(',').AppendNoAlloc(pos.y, 3).Append(',').AppendNoAlloc(pos.z, 3).Append("]");
 			m_WaddlePosOldBuilder.Clear().Append("[").AppendNoAlloc(oldPos.x, 3).Append(',').AppendNoAlloc(oldPos.y, 3).Append(',').AppendNoAlloc(oldPos.z, 3).Append("]");
 			
-            _ogdLog.BeginEvent("player_waddle");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.Navigation.StartMovement, "player_waddle");
             _ogdLog.EventParam("object_id", object_id);     //left or right waddle (0 or 1)
 			
             _ogdLog.EventParam("pos_old", m_WaddlePosOldBuilder.ToString());
@@ -1107,7 +1213,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			
 			SetGameState();
 				
-            _ogdLog.BeginEvent("gaze_object_begin");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PointAndClick.InspectObject, "gaze_object_begin");
             _ogdLog.EventParam("object_id", object_id);
             _ogdLog.SubmitEvent();
         }
@@ -1121,7 +1227,7 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			
 			SetGameState();
 			
-            _ogdLog.BeginEvent("gaze_object_end");
+            _ogdLog.BeginEvent(OGD.OGDEvents.PlayerAction.PointAndClick.InspectObject, "gaze_object_end");
             _ogdLog.EventParam("object_id", object_id);
             _ogdLog.SubmitEvent();
 
