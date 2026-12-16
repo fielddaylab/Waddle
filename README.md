@@ -133,16 +133,34 @@ existing query breaks.
 }
 ```
 
-### `game_segment` (per event, NEW)
+### `game_segment` (per event)
 
 ```json
-{ "mode": "NEST_BUILDING" }
+{ "mode": "NEST_BUILDING", "region": "colony", "activity": "gather_rocks" }
 ```
 
-One field only. `game_segment` rides every event, and the measured budget for this game affords
-exactly one. `region` and `activity` were measured and dropped; they stay recoverable from the
-`enter_region`/`exit_region` and `activity_begin`/`activity_end` events, which still carry their
-names in `event_data`.
+Where the player is in the experience: the mode, the spatial region, and the activity under way.
+A field whose value is currently unknown is **omitted** rather than sent as `null`, so an event
+outside any region or activity pays nothing for it.
+
+`region` and `activity` were dropped in the enrichment round to get under the then-current 20%
+data-growth gate — `{mode, region, activity}` measured +27.56% and `{mode, region}` +20.36%,
+against +15.02% for `mode` alone. On 2026-12-16 David relaxed that gate ("add whatever fields are
+needed to get a good log"), so both are restored and the cost below is reported rather than
+enforced.
+
+These carry genuinely **new** per-event information. Waddle's `game_state` holds only
+`seconds_from_launch`, `has_rock`, `pos` and `rot` — the one region line in `LogCurrentRegion` is
+commented out — so before this change the region and activity of an arbitrary event could only be
+recovered by replaying `enter_region`/`exit_region` and `activity_begin`/`activity_end` in order
+and carrying the state forward by hand. That is exactly the work `game_segment` exists to remove.
+
+This is the opposite case to two fields that stay dropped elsewhere in the same round: bacteria's
+`game_configuration` (grid dimensions) is a build-time constant identical in every row, and
+pennycookvr's `day`/`margo_mode` are already carried per-event in `game_state`. Those were
+**redundant** — paying twice for a value the log already has. Waddle's were cut only to fit a
+budget, which is why they come back and those do not. The standing rule still holds: never
+duplicate a `game_state` key into `game_segment`.
 
 ### `player_history` (upload header, once per request, NEW)
 
@@ -155,6 +173,20 @@ Under schema v1.0 this module sends `player_history` as a POST form field in the
 
 ### Measured data cost
 
-Serializer-accurate computation (not a runtime capture) over a 499-event representative session:
-baseline 277,146 B -> enriched 318,773 B = **+15.02%**, inside the 20% budget.
-`event_id` contributes **+0.00%** because the baseline already sent `"event_id":9999`.
+Serializer-accurate computation, **not** a runtime capture — there is no local Unity. Model built
+from the pinned `OGDLog.cs` (escape → base64 → `EscapePostData`, plus the upload header).
+
+Representative session, unchanged from the enrichment round so the numbers stay comparable:
+**499 events in 125 POSTs** (batch 4), including 10 `enter_region` / 10 `exit_region` and
+4 `activity_begin` / 4 `activity_end`.
+
+| Stage | total | per event | vs baseline |
+|---|---|---|---|
+| baseline (`OGD1.0` head) | 277,146 B | 555.4 B | — |
+| enriched, `{mode}` only (as first shipped) | 318,773 B | 638.8 B | +15.02% |
+| enriched, `{mode, region, activity}` (now) | 353,527 B | 708.5 B | **+27.56%** |
+
+Per field, each applied to the baseline alone: `event_id` **+0.00%** (the baseline already sent
+`"event_id":9999`), `game_segment {mode, region, activity}` **+23.55%**, `player_history`
+**+4.01%**.
+

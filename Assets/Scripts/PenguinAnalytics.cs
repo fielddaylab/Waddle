@@ -80,6 +80,11 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
     [NonSerialized] int m_NestsCompleted = 0;         // player_history
     [NonSerialized] int m_RocksPlacedTotal = 0;       // player_history
 
+    // OGD 1.0 game_segment state. All three are read by SetGameSegment().
+    [NonSerialized] string m_SegmentMode = null;      // game_segment.mode
+    [NonSerialized] string m_SegmentRegion = null;    // game_segment.region
+    [NonSerialized] string m_SegmentActivity = null;  // game_segment.activity
+
     [NonSerialized] int _viewportDataCount = 0;
     const int MAX_VIEWPORT_DATA = 36;
     LogGazeData[] _viewportData = new LogGazeData[MAX_VIEWPORT_DATA];
@@ -173,11 +178,49 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 		_ogdLog.SubmitGameState();
 	}
 
-	// OGD 1.0 game_segment: the mode the player is in, and nothing else.
-	// Deliberately minimal -- game_segment rides EVERY event, and the 20% budget
-	// measured for this game only affords one field here. region/activity were
-	// dropped; they remain recoverable from the enter_region/exit_region and
-	// activity_begin/activity_end events, which still carry their names.
+	// OGD 1.0 game_segment: where the player is in the experience -- the mode,
+	// the spatial region, and the activity under way.
+	//
+	// HISTORY. region and activity were dropped in the enrichment round to get
+	// under the 20% data-growth gate: {mode, region, activity} measured +27.56%
+	// and {mode, region} +20.36%, against a +15.02% plan that kept mode alone.
+	// On 2026-12-16 David relaxed that gate -- "add whatever fields are needed
+	// to get a good log" -- so both are restored and the cost is reported
+	// rather than enforced.
+	//
+	// These are genuinely NEW per-event information, not a duplicate: Waddle's
+	// game_state carries only seconds_from_launch, has_rock, pos and rot
+	// (SetGameState above; the one region line in LogCurrentRegion is commented
+	// out), so without this the region and activity were knowable only by
+	// replaying enter_region/exit_region and activity_begin/activity_end in
+	// order and carrying the state forward by hand.
+	//
+	// Null fields are omitted rather than sent as "null", so an event outside
+	// any region or activity pays nothing for them.
+	void SetGameSegment()
+	{
+		if(m_SegmentMode == null && m_SegmentRegion == null && m_SegmentActivity == null)
+		{
+			return;
+		}
+
+		_ogdLog.BeginGameSegment();
+		if(m_SegmentMode != null)
+		{
+			_ogdLog.GameSegmentParam("mode", m_SegmentMode);
+		}
+		if(m_SegmentRegion != null)
+		{
+			_ogdLog.GameSegmentParam("region", m_SegmentRegion);
+		}
+		if(m_SegmentActivity != null)
+		{
+			_ogdLog.GameSegmentParam("activity", m_SegmentActivity);
+		}
+		_ogdLog.SubmitGameSegment();
+	}
+
+	// Kept for the existing call sites, which know the mode and nothing else.
 	void SetGameSegment(string mode)
 	{
 		if(mode == null)
@@ -185,9 +228,8 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 			return;
 		}
 
-		_ogdLog.BeginGameSegment();
-		_ogdLog.GameSegmentParam("mode", mode);
-		_ogdLog.SubmitGameSegment();
+		m_SegmentMode = mode;
+		SetGameSegment();
 	}
 
 	// OGD 1.0 player_history: cumulative counters the player cannot read off the
@@ -953,6 +995,9 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
     {
         if(_loggingEnabled)
 		{
+			// game_segment tracks the region the player is now in.
+			m_SegmentRegion = region_name;
+			SetGameSegment();
 			SetGameState();
 			
             //0 = Show Mode, 1 = Home mode
@@ -972,6 +1017,14 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
             _ogdLog.BeginEvent(OGD.OGDEvents.Segmentation.SpatialRegions.ExitRegion, "exit_region");
             _ogdLog.EventParam("region_name", region_name);
             _ogdLog.SubmitEvent();
+
+			// The exit event itself still belongs to the region being left, so
+			// clear game_segment.region only AFTER it is submitted.
+			if(m_SegmentRegion == region_name)
+			{
+				m_SegmentRegion = null;
+				SetGameSegment();
+			}
         }
     }
 
@@ -979,6 +1032,9 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
     {
         if(_loggingEnabled)
 		{
+			// game_segment tracks the activity now under way.
+			m_SegmentActivity = activity;
+			SetGameSegment();
 			SetGameState();
 			
             _ogdLog.BeginEvent(OGD.OGDEvents.Segmentation.NonExclusiveSegments.StartSegmentQuestObjective, "activity_begin");
@@ -996,6 +1052,13 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
             _ogdLog.BeginEvent(OGD.OGDEvents.Segmentation.NonExclusiveSegments.EndSegmentQuestObjective, "activity_end");
             _ogdLog.EventParam("activity_name", activity);
             _ogdLog.SubmitEvent();
+
+			// As with exit_region: the end event still belongs to the activity.
+			if(m_SegmentActivity == activity)
+			{
+				m_SegmentActivity = null;
+				SetGameSegment();
+			}
         }
     }
 
