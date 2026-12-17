@@ -65,10 +65,10 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
 
     [NonSerialized] float seconds_at_start = 0f;
 	
-	FieldDay.OGDLog _ogdLog;
+	OGD.OGDLog _ogdLog;
 	
 	[SerializeField]
-	FieldDay.FirebaseConsts _firebase;
+	OGD.FirebaseConsts _firebase;
 
 	[SerializeField]
 	bool _loggingEnabled = true;
@@ -94,11 +94,11 @@ public class PenguinAnalytics : Singleton<PenguinAnalytics>
         m_HardwareId = GenerateHardwareId();
 
         //Debug.Log("Starting analytics");
-		FieldDay.OGDLogConsts c = new FieldDay.OGDLogConsts();
+		OGD.OGDLogConsts c = new OGD.OGDLogConsts();
 		c.AppId = _DB_NAME;
 		c.AppVersion = UnityEngine.Application.version;
 		c.ClientLogVersion = logVersion;
-		_ogdLog = new FieldDay.OGDLog(c);
+		_ogdLog = new OGD.OGDLog(c);
 
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
